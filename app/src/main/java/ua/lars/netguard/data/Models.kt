@@ -51,7 +51,7 @@ data class ScannedDevice(
     val openPorts: List<PortInfo> = emptyList(),
     val evidence: List<String> = emptyList(),   // звідки взяли висновок (банери тощо)
     val cves: List<Cve> = emptyList(),
-    val cveLookupKeyword: String? = null,        // за яким запитом шукали CVE
+    val cveKeyword: String? = null,              // за яким запитом шукали CVE
     val cveLoading: Boolean = false,
     val cveError: String? = null,
     val isGateway: Boolean = false
