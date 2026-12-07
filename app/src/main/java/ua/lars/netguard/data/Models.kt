@@ -3,8 +3,10 @@ package ua.lars.netguard.data
 /** Тип пристрою, визначений за фінгерпринтом. */
 enum class DeviceType(val uaLabel: String) {
     ROUTER("Роутер / шлюз"),
+    SWITCH("Комутатор (switch)"),
     CAMERA("IP-камера / відеореєстратор"),
     PRINTER("Принтер / МФУ"),
+    TV("Телевізор / медіаплеєр"),
     NAS("NAS / сховище"),
     SERVER("Сервер / сервіс"),
     IOT("IoT / розумний пристрій"),

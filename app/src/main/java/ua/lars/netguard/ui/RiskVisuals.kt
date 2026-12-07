@@ -5,11 +5,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DeviceHub
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -37,8 +39,10 @@ fun riskLabel(level: RiskLevel): String = when (level) {
 
 fun deviceIcon(type: DeviceType): ImageVector = when (type) {
     DeviceType.ROUTER -> Icons.Filled.Router
+    DeviceType.SWITCH -> Icons.Filled.Hub
     DeviceType.CAMERA -> Icons.Filled.Videocam
     DeviceType.PRINTER -> Icons.Filled.Print
+    DeviceType.TV -> Icons.Filled.Tv
     DeviceType.NAS -> Icons.Filled.Storage
     DeviceType.SERVER -> Icons.Filled.Dns
     DeviceType.IOT -> Icons.Filled.DeviceHub

@@ -28,6 +28,9 @@ import ua.lars.netguard.fingerprint.ProbeData
 import ua.lars.netguard.fingerprint.RtspProbe
 import ua.lars.netguard.scan.NetworkTools
 import ua.lars.netguard.scan.PortScanner
+import ua.lars.netguard.scan.SnmpProbe
+import ua.lars.netguard.scan.SsdpProbe
+import ua.lars.netguard.scan.UpnpInfo
 import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -110,6 +113,11 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
 
+        // --- UPnP/SSDP-опитування всієї мережі (одноразово) ---
+        val ssdpMap: Map<String, UpnpInfo> = runCatching {
+            SsdpProbe.discover(app)
+        }.getOrDefault(emptyMap())
+
         // --- Фаза 2: сканування портів + фінгерпринт ---
         val hostLimiter = Semaphore(8)
         val fpDone = AtomicInteger(0)
@@ -119,7 +127,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             aliveIps.map { ip ->
                 async(Dispatchers.IO) {
                     hostLimiter.withPermit {
-                        val device = fingerprintHost(ip, env.gatewayIp, portLimiter, timeout)
+                        val device = fingerprintHost(ip, env.gatewayIp, portLimiter, timeout, ssdpMap[ip])
                         devices.add(device)
                         val done = fpDone.incrementAndGet()
                         publishDevices(devices, ScanPhase.Fingerprinting(done, aliveIps.size))
@@ -166,7 +174,8 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         ip: String,
         gatewayIp: String?,
         portLimiter: Semaphore,
-        timeout: Int
+        timeout: Int,
+        upnp: UpnpInfo?
     ): ScannedDevice {
         val ports = PortScanner.scanHost(ip, timeoutMs = timeout, limiter = portLimiter)
 
@@ -177,6 +186,9 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
         val rtsp = if (ports.any { it.port == 554 }) RtspProbe.serverHeader(ip) else null
 
+        // SNMP (порт 161) — точна модель/прошивка для свічів, роутерів, принтерів
+        val snmp = SnmpProbe.query(ip)
+
         val hostname = withTimeoutOrNull(900) {
             withContext(Dispatchers.IO) {
                 runCatching {
@@ -186,7 +198,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         val isGateway = ip == gatewayIp
-        val probe = ProbeData(ports, banners, rtsp, hostname)
+        val probe = ProbeData(ports, banners, rtsp, hostname, upnp, snmp)
         val fp = Fingerprinter.identify(probe, isGateway)
 
         return ScannedDevice(
