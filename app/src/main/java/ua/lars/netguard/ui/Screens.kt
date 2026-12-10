@@ -333,6 +333,7 @@ private fun PhaseIndicator(phase: ScanPhase) {
         is ScanPhase.CheckingCve ->
             "Перевірка вразливостей (CVE)… ${phase.done}/${phase.total}" to
                 (phase.done.toFloat() / phase.total.coerceAtLeast(1))
+        ScanPhase.Enriching -> "Оцінка ймовірності експлуатації (EPSS)…" to 0.97f
         ScanPhase.Done -> "Готово" to 1f
         ScanPhase.Idle -> "" to 0f
     }
