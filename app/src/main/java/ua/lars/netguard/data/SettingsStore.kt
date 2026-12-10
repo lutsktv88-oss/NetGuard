@@ -25,7 +25,22 @@ class SettingsStore(context: Context) {
         get() = prefs.getInt(KEY_TIMEOUT, 600)
         set(value) = prefs.edit().putInt(KEY_TIMEOUT, value.coerceIn(200, 2000)).apply()
 
+    var epssEnabled: Boolean
+        get() = prefs.getBoolean(KEY_EPSS, true)
+        set(value) = prefs.edit().putBoolean(KEY_EPSS, value).apply()
+
+    var activeChecks: Boolean
+        get() = prefs.getBoolean(KEY_ACTIVE, true)
+        set(value) = prefs.edit().putBoolean(KEY_ACTIVE, value).apply()
+
+    var lastTarget: String
+        get() = prefs.getString(KEY_TARGET, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_TARGET, value.trim()).apply()
+
     companion object {
+        private const val KEY_EPSS = "epss"
+        private const val KEY_ACTIVE = "active_checks"
+        private const val KEY_TARGET = "last_target"
         private const val KEY_API = "nvd_api_key"
         private const val KEY_YEARS = "years"
         private const val KEY_PARALLEL = "parallelism"

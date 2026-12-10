@@ -17,7 +17,13 @@ data class HttpBanner(
     val authRealm: String?,
     val title: String?,
     val bodySnippet: String,
-    val certSubject: String?
+    val certSubject: String?,
+    val certNotAfter: Long? = null,       // мс epoch
+    val certSelfSigned: Boolean? = null,
+    val certKeyBits: Int? = null,
+    val certSigAlg: String? = null,
+    val hasLoginForm: Boolean = false,
+    val redirectedToHttps: Boolean = false
 )
 
 object HttpProbe {
@@ -43,10 +49,20 @@ object HttpProbe {
                 val body = resp.peekBody(16 * 1024).string()
                 val title = titleRegex.find(body)?.groupValues?.get(1)?.trim()?.take(120)
                 val realm = resp.header("WWW-Authenticate")?.let { realmRegex.find(it)?.groupValues?.get(1) }
-                val certSubject = try {
-                    resp.handshake?.peerCertificates?.firstOrNull()
-                        ?.let { (it as? X509Certificate)?.subjectX500Principal?.name }
+                val cert = try {
+                    resp.handshake?.peerCertificates?.firstOrNull() as? X509Certificate
                 } catch (_: Throwable) { null }
+                val certSubject = cert?.subjectX500Principal?.name
+                val keyBits = cert?.publicKey?.let { k ->
+                    when (k) {
+                        is java.security.interfaces.RSAKey -> k.modulus.bitLength()
+                        is java.security.interfaces.ECKey -> k.params.order.bitLength()
+                        else -> null
+                    }
+                }
+                val lowBody = body.lowercase()
+                val loginForm = lowBody.contains("type=\"password\"") || lowBody.contains("type='password'") ||
+                    lowBody.contains("type=password")
                 HttpBanner(
                     port = port,
                     scheme = scheme,
@@ -55,7 +71,13 @@ object HttpProbe {
                     authRealm = realm,
                     title = title,
                     bodySnippet = body.take(2048),
-                    certSubject = certSubject
+                    certSubject = certSubject,
+                    certNotAfter = cert?.notAfter?.time,
+                    certSelfSigned = cert?.let { it.subjectX500Principal == it.issuerX500Principal },
+                    certKeyBits = keyBits,
+                    certSigAlg = cert?.sigAlgName,
+                    hasLoginForm = loginForm,
+                    redirectedToHttps = !https && resp.request.url.isHttps
                 )
             }
         } catch (_: Throwable) {

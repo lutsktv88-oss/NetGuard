@@ -21,7 +21,8 @@ class ProbeData(
     val rtspServer: String?,
     val hostname: String?,
     val upnp: UpnpInfo? = null,
-    val snmp: SnmpInfo? = null
+    val snmp: SnmpInfo? = null,
+    val deviceInfo: DeviceInfo? = null
 ) {
     val portSet: Set<Int> = ports.map { it.port }.toSet()
 
@@ -46,6 +47,10 @@ class ProbeData(
         snmp?.let {
             append(it.sysDescr).append(' ')
             append(it.sysName).append(' ')
+        }
+        deviceInfo?.let {
+            append(it.manufacturer).append(' ')
+            append(it.model).append(' ')
         }
     }.lowercase()
 }
@@ -247,6 +252,9 @@ object Fingerprinter {
         }
         p.snmp?.sysDescr?.let { ev.add("SNMP sysDescr: ${it.take(120)}") }
         p.snmp?.sysName?.let { ev.add("SNMP sysName: $it") }
+        p.deviceInfo?.let { d ->
+            ev.add("${d.source}: ${listOfNotNull(d.manufacturer, d.model, d.firmware?.let { "fw $it" }).joinToString(" ")}")
+        }
         return ev
     }
 }
