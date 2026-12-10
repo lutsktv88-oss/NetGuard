@@ -2,6 +2,7 @@ name: Build APK
 on:
   push:
     branches: [ main, master ]
+  pull_request:
   workflow_dispatch:
 permissions:
   contents: write
@@ -26,7 +27,8 @@ jobs:
           name: NetGuard-debug-apk
           path: out/NetGuard-debug.apk
           if-no-files-found: error
-      - uses: softprops/action-gh-release@v2
+      - if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
           name: NetGuard (latest build)
