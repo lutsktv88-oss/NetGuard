@@ -30,7 +30,8 @@ object ReportBuilder {
         appendLine(
             "Пристроїв: ${all.size} • CVE підтверджено: ${all.sumOf { it.confirmedCount }} • " +
                 "ймовірно: ${all.sumOf { it.likelyCount }} • під активною експлуатацією (KEV): ${all.sumOf { it.kevCount }} • " +
-                "проблем конфігурації: ${all.sumOf { it.findings.size }}"
+                "проблем конфігурації: ${all.sumOf { it.findings.size }} • " +
+                "заводський пароль: ${all.count { it.weakCreds.isNotEmpty() }}"
         )
         appendLine()
 
@@ -39,6 +40,10 @@ object ReportBuilder {
             appendLine("Тип: ${d.type.uaLabel} • Ризик: ${risk(d.risk)} • Оцінка: ${d.score}/100")
             appendLine("Прошивка: ${d.firmware ?: "не визначено"}${if (d.manualOverride) " (вказано вручну)" else ""}")
             if (d.openPorts.isNotEmpty()) appendLine("Порти: ${d.openPorts.joinToString(", ") { "${it.port}/${it.service}" }}")
+            if (d.weakCreds.isNotEmpty()) {
+                appendLine("⚠ ЗАВОДСЬКИЙ ПАРОЛЬ:")
+                d.weakCreds.forEach { w -> appendLine("- ${w.service} (порт ${w.port}): ${w.shown} — негайно змінити") }
+            }
             if (d.findings.isNotEmpty()) {
                 appendLine("Проблеми конфігурації:")
                 d.findings.forEach { f -> appendLine("- [${risk(f.severity)}] ${f.title}. Що зробити: ${f.fix}") }
