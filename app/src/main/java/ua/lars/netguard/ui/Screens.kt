@@ -7,6 +7,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
@@ -93,7 +95,10 @@ fun AppRoot() {
             onSettings = { route = "settings" },
             onDevice = { route = "detail:${it.ip}" },
             onTargetChange = vm::onTargetChange,
-            onResetTarget = { vm.refreshNetwork(resetTarget = true) }
+            onResetTarget = { vm.refreshNetwork(resetTarget = true) },
+            onCredCheck = vm::runCredentialCheck,
+            credAck = vm.settings.credCheckAck,
+            onAckCred = { vm.settings.credCheckAck = true }
         )
     }
 
@@ -107,7 +112,10 @@ fun AppRoot() {
                     DeviceDetailScreen(
                         d = device,
                         onBack = { route = "scan" },
-                        onOverride = { v, m, f -> vm.applyOverride(device.ip, v, m, f) }
+                        onOverride = { v, m, f -> vm.applyOverride(device.ip, v, m, f) },
+                        onCredCheck = { vm.runCredentialCheckFor(device.ip) },
+                        credAck = vm.settings.credCheckAck,
+                        onAckCred = { vm.settings.credCheckAck = true }
                     )
                 } else scanScreen()
             }
@@ -125,9 +133,19 @@ private fun ScanScreen(
     onSettings: () -> Unit,
     onDevice: (ScannedDevice) -> Unit,
     onTargetChange: (String) -> Unit,
-    onResetTarget: () -> Unit
+    onResetTarget: () -> Unit,
+    onCredCheck: () -> Unit,
+    credAck: Boolean,
+    onAckCred: () -> Unit
 ) {
     val ctx = LocalContext.current
+    var showCredConfirm by remember { mutableStateOf(false) }
+    if (showCredConfirm) {
+        CredConfirmDialog(
+            onDismiss = { showCredConfirm = false },
+            onConfirm = { showCredConfirm = false; onAckCred(); onCredCheck() }
+        )
+    }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -177,6 +195,17 @@ private fun ScanScreen(
                 item { ScanControls(state, onStart, onStop) }
                 if (state.devices.isNotEmpty() && !state.isScanning) {
                     item { NetworkSummary(state) }
+                    item {
+                        val anyChecked = state.devices.any { it.credScanDone }
+                        OutlinedButton(
+                            onClick = { if (credAck) onCredCheck() else showCredConfirm = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (anyChecked) "Перевірити паролі ще раз" else "Перевірити заводські паролі")
+                        }
+                    }
                 }
                 if (state.devices.isEmpty() && !state.isScanning) {
                     item { EmptyState(state.message) }
@@ -189,6 +218,25 @@ private fun ScanScreen(
             }
         }
     }
+}
+
+@Composable
+private fun CredConfirmDialog(onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Filled.Warning, contentDescription = null, tint = Color(0xFFF97316)) },
+        title = { Text("Перевірка заводських паролів") },
+        text = {
+            Text(
+                "Цей етап реально намагається увійти на знайдені пристрої, підставляючи лише " +
+                    "стандартні заводські паролі з інструкцій (наприклад admin/admin). Він не перебирає " +
+                    "паролі за словником і нічого не змінює на пристрої — лише показує, де пароль із коробки " +
+                    "не змінили.\n\nЗапускайте тільки у ВЛАСНІЙ мережі. У чужій мережі це може бути незаконним."
+            )
+        },
+        confirmButton = { TextButton(onClick = onConfirm) { Text("Розумію, перевірити") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Скасувати") } }
+    )
 }
 
 @Composable
@@ -250,6 +298,8 @@ private fun NetworkSummary(state: ScanUiState) {
                 SummaryLine("Ймовірні CVE", ds.sumOf { it.likelyCount })
                 SummaryLine("Активно експлуатуються (KEV)", ds.sumOf { it.kevCount })
                 SummaryLine("Проблеми конфігурації", ds.sumOf { it.findings.size })
+                val weak = ds.count { it.weakCreds.isNotEmpty() }
+                if (weak > 0) SummaryLine("⚠ Заводський пароль", weak)
                 SummaryLine("Відсіяно як неактуальні", ds.sumOf { it.dismissedCves.size })
             }
         }
@@ -332,6 +382,9 @@ private fun PhaseIndicator(phase: ScanPhase) {
                 (phase.done.toFloat() / phase.total.coerceAtLeast(1))
         is ScanPhase.CheckingCve ->
             "Перевірка вразливостей (CVE)… ${phase.done}/${phase.total}" to
+                (phase.done.toFloat() / phase.total.coerceAtLeast(1))
+        is ScanPhase.CredCheck ->
+            "Перевірка заводських паролів… ${phase.done}/${phase.total}" to
                 (phase.done.toFloat() / phase.total.coerceAtLeast(1))
         ScanPhase.Enriching -> "Оцінка ймовірності експлуатації (EPSS)…" to 0.97f
         ScanPhase.Done -> "Готово" to 1f
@@ -416,6 +469,8 @@ private fun TrailingStatus(d: ScannedDevice) {
                 modifier = Modifier.size(22.dp),
                 strokeWidth = 2.dp
             )
+            d.credScanning -> RiskPill("…", Color(0xFF64748B))
+            d.weakCreds.isNotEmpty() -> RiskPill("ПАРОЛЬ!", Color(0xFFDC2626))
             d.cveError != null -> RiskPill("?", Color(0xFF64748B))
             d.confirmedCount > 0 -> RiskPill("${d.confirmedCount} CVE ✓", riskColor(d.risk))
             d.likelyCount > 0 -> RiskPill("${d.likelyCount} CVE ?", riskColor(d.risk))
@@ -463,10 +518,14 @@ private fun EmptyState(message: String?) {
 private fun DeviceDetailScreen(
     d: ScannedDevice,
     onBack: () -> Unit,
-    onOverride: (vendor: String, model: String, firmware: String) -> Unit
+    onOverride: (vendor: String, model: String, firmware: String) -> Unit,
+    onCredCheck: () -> Unit,
+    credAck: Boolean,
+    onAckCred: () -> Unit
 ) {
     val uri = LocalUriHandler.current
     var showEdit by remember { mutableStateOf(false) }
+    var showCredConfirm by remember { mutableStateOf(false) }
     // фільтр списку CVE: null = усі релевантні
     var filter by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -475,6 +534,12 @@ private fun DeviceDetailScreen(
             showEdit = false
             onOverride(v, m, f)
         }
+    }
+    if (showCredConfirm) {
+        CredConfirmDialog(
+            onDismiss = { showCredConfirm = false },
+            onConfirm = { showCredConfirm = false; onAckCred(); onCredCheck() }
+        )
     }
 
     Scaffold(
@@ -535,6 +600,56 @@ private fun DeviceDetailScreen(
                             )
                         }
                     }
+                }
+            }
+
+            item {
+                val label = when {
+                    d.credScanning -> "Перевірка паролів…"
+                    d.credScanDone -> "Перевірити паролі ще раз"
+                    else -> "Перевірити заводські паролі"
+                }
+                OutlinedButton(
+                    onClick = { if (credAck) onCredCheck() else showCredConfirm = true },
+                    enabled = !d.credScanning,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(label)
+                }
+            }
+
+            if (d.weakCreds.isNotEmpty()) {
+                item { SectionTitle("Заводський пароль (${d.weakCreds.size})") }
+                items(d.weakCreds, key = { "w-" + it.service + it.port }) { w ->
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFFDC2626).copy(alpha = 0.12f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("${w.service} · порт ${w.port}", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                RiskPill("КРИТИЧНО", Color(0xFFDC2626))
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text("Підходить пара: ${w.shown}", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "Пристрій приймає заводський пароль — його має будь-хто з інструкції. " +
+                                    "Негайно змініть пароль адміністратора на складний і унікальний.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
+            } else if (d.credScanDone) {
+                item {
+                    Text(
+                        "Заводських паролів не виявлено.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF22C55E)
+                    )
                 }
             }
 
@@ -781,6 +896,7 @@ private fun SettingsScreen(vm: ScanViewModel, onBack: () -> Unit) {
     var years by remember { mutableStateOf(vm.settings.years.toString()) }
     var epss by remember { mutableStateOf(vm.settings.epssEnabled) }
     var active by remember { mutableStateOf(vm.settings.activeChecks) }
+    var credAuto by remember { mutableStateOf(vm.settings.credAutoAfterScan) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -842,6 +958,12 @@ private fun SettingsScreen(vm: ScanViewModel, onBack: () -> Unit) {
                     "Лише читання, паролі не підбираються.",
                 active
             ) { active = it; vm.settings.activeChecks = it }
+            SettingSwitch(
+                "Перевіряти паролі після сканування",
+                "Одразу після сканування пробувати заводські паролі (admin/admin тощо) на знайдених пристроях. " +
+                    "Реальний вхід — лише у власній мережі. Вимкнено — запускається вручну кнопкою.",
+                credAuto
+            ) { credAuto = it; vm.settings.credAutoAfterScan = it }
             Button(
                 onClick = {
                     vm.settings.nvdApiKey = apiKey

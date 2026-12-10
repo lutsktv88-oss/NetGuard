@@ -37,7 +37,19 @@ class SettingsStore(context: Context) {
         get() = prefs.getString(KEY_TARGET, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_TARGET, value.trim()).apply()
 
+    /** Користувач підтвердив, що розуміє суть перевірки паролів (показуємо діалог раз). */
+    var credCheckAck: Boolean
+        get() = prefs.getBoolean(KEY_CRED_ACK, false)
+        set(value) = prefs.edit().putBoolean(KEY_CRED_ACK, value).apply()
+
+    /** Автоматично запускати перевірку паролів одразу після сканування. За замовчуванням — ні. */
+    var credAutoAfterScan: Boolean
+        get() = prefs.getBoolean(KEY_CRED_AUTO, false)
+        set(value) = prefs.edit().putBoolean(KEY_CRED_AUTO, value).apply()
+
     companion object {
+        private const val KEY_CRED_ACK = "cred_ack"
+        private const val KEY_CRED_AUTO = "cred_auto"
         private const val KEY_EPSS = "epss"
         private const val KEY_ACTIVE = "active_checks"
         private const val KEY_TARGET = "last_target"

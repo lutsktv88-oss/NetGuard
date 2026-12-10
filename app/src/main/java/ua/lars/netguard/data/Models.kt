@@ -126,6 +126,16 @@ data class Finding(
     val fix: String
 )
 
+/** Робоча заводська пара логін/пароль, знайдена на пристрої. */
+data class WeakCredential(
+    val service: String,   // "Веб (HTTP)" / "Відео (RTSP)"
+    val port: Int,
+    val username: String,
+    val password: String
+) {
+    val shown: String get() = "$username / ${if (password.isEmpty()) "(порожній)" else password}"
+}
+
 /** Знайдений у мережі пристрій з усіма зібраними даними. */
 data class ScannedDevice(
     val ip: String,
@@ -147,7 +157,10 @@ data class ScannedDevice(
     val isGateway: Boolean = false,
     val manualOverride: Boolean = false,
     val snmpOpen: Boolean = false,
-    val upnp: Boolean = false
+    val upnp: Boolean = false,
+    val weakCreds: List<WeakCredential> = emptyList(),
+    val credScanDone: Boolean = false,
+    val credScanning: Boolean = false
 ) {
     val title: String
         get() = listOfNotNull(vendor, model).joinToString(" ").ifBlank { type.uaLabel }
@@ -162,6 +175,8 @@ data class ScannedDevice(
             var r = RiskLevel.NONE
             cves.forEach { r = RiskLevel.max(r, it.effectiveRisk) }
             findings.forEach { r = RiskLevel.max(r, it.severity) }
+            // Заводський пароль = повний доступ до пристрою: завжди критично.
+            if (weakCreds.isNotEmpty()) r = RiskLevel.CRITICAL
             return r
         }
 
@@ -188,6 +203,7 @@ data class ScannedDevice(
                     RiskLevel.NONE -> 0.0
                 }
             }
+            if (weakCreds.isNotEmpty()) s -= 45.0
             return s.coerceIn(0.0, 100.0).toInt()
         }
 
@@ -201,6 +217,7 @@ sealed interface ScanPhase {
     data class Discovering(val checked: Int, val total: Int) : ScanPhase
     data class Fingerprinting(val done: Int, val total: Int) : ScanPhase
     data class CheckingCve(val done: Int, val total: Int) : ScanPhase
+    data class CredCheck(val done: Int, val total: Int) : ScanPhase
     data object Enriching : ScanPhase
     data object Done : ScanPhase
 }

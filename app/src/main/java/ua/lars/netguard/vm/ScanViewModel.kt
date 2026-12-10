@@ -18,6 +18,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import ua.lars.netguard.audit.CredentialAuditor
 import ua.lars.netguard.audit.SecurityAuditor
 import ua.lars.netguard.cve.CveMatcher
 import ua.lars.netguard.cve.NvdClient
@@ -64,6 +65,10 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
     private val httpPorts = setOf(80, 81, 88, 2000, 5000, 8000, 8008, 8080, 8081, 8089, 8888, 9000)
     private val httpsPorts = setOf(443, 8443, 8729)
+
+    private companion object {
+        val CRED_PORTS = setOf(80, 81, 88, 443, 554, 2020, 8000, 8080, 8081, 8443)
+    }
 
     init {
         refreshNetwork(resetTarget = false)
@@ -216,7 +221,58 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             finishedAt = System.currentTimeMillis(),
             message = "Готово: ${devices.size} пристроїв, підтверджених CVE: $confirmed, проблем конфігурації: $findings"
         )
+
+        // --- Опційна фаза 5: перевірка заводських паролів (лише якщо ввімкнено автозапуск)
+        if (settings.credAutoAfterScan) credentialPhase(_state.value.devices.map { it.ip })
     }
+
+    // ---------------- Перевірка заводських паролів ----------------
+
+    /** Чи є в пристрою сервіс, який можна перевірити на заводський пароль. */
+    private fun hasCredSurface(d: ScannedDevice): Boolean =
+        d.openPorts.any { it.port in CRED_PORTS }
+
+    /** Ручний запуск для всіх пристроїв. */
+    fun runCredentialCheck() {
+        if (_state.value.isScanning) return
+        scanJob = viewModelScope.launch { credentialPhase(_state.value.devices.map { it.ip }) }
+    }
+
+    /** Ручний запуск для одного пристрою (з екрана деталей). */
+    fun runCredentialCheckFor(ip: String) {
+        if (_state.value.isScanning) return
+        scanJob = viewModelScope.launch { credentialPhase(listOf(ip)) }
+    }
+
+    private suspend fun credentialPhase(ips: List<String>) {
+        val targets = _state.value.devices.filter { it.ip in ips && hasCredSurface(it) }
+        if (targets.isEmpty()) {
+            _state.value = _state.value.copy(message = "Немає пристроїв із веб- або RTSP-входом для перевірки")
+            return
+        }
+        val total = targets.size
+        var done = 0
+        _state.value = _state.value.copy(isScanning = true, phase = ScanPhase.CredCheck(0, total), message = null)
+        for (t in targets) {
+            curr(t.ip)?.let { replaceDevice(it.copy(credScanning = true)) }
+            val found = runCatching {
+                CredentialAuditor.check(t.vendor, t.type, t.ip, t.openPorts)
+            }.getOrDefault(emptyList())
+            curr(t.ip)?.let { replaceDevice(it.copy(weakCreds = found, credScanDone = true, credScanning = false)) }
+            done++
+            _state.value = _state.value.copy(phase = ScanPhase.CredCheck(done, total))
+        }
+        val n = _state.value.devices.sumOf { it.weakCreds.size }
+        _state.value = _state.value.copy(
+            isScanning = false,
+            phase = ScanPhase.Done,
+            finishedAt = System.currentTimeMillis(),
+            message = if (n > 0) "Увага: пристроїв із заводським паролем — ${_state.value.devices.count { it.weakCreds.isNotEmpty() }}"
+            else "Заводських паролів не виявлено ($total перевірено)"
+        )
+    }
+
+    private fun curr(ip: String): ScannedDevice? = _state.value.devices.firstOrNull { it.ip == ip }
 
     private suspend fun loadRecords(profile: VendorProfile): NvdClient.Result {
         recordsMutex.withLock { records[profile.id] }?.let { return NvdClient.Result.Ok(it) }
