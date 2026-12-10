@@ -1,6 +1,26 @@
 package ua.lars.netguard.ui
 
+import android.content.Intent
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import ua.lars.netguard.data.CveVerdict
+import ua.lars.netguard.data.Exposure
+import ua.lars.netguard.data.Finding
+import ua.lars.netguard.data.gradeOf
+import ua.lars.netguard.report.ReportBuilder
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,7 +91,9 @@ fun AppRoot() {
             onStart = vm::startScan,
             onStop = vm::stopScan,
             onSettings = { route = "settings" },
-            onDevice = { route = "detail:${it.ip}" }
+            onDevice = { route = "detail:${it.ip}" },
+            onTargetChange = vm::onTargetChange,
+            onResetTarget = { vm.refreshNetwork(resetTarget = true) }
         )
     }
 
@@ -81,7 +103,13 @@ fun AppRoot() {
             route.startsWith("detail:") -> {
                 val ip = route.removePrefix("detail:")
                 val device = state.devices.firstOrNull { it.ip == ip }
-                if (device != null) DeviceDetailScreen(device) { route = "scan" } else scanScreen()
+                if (device != null) {
+                    DeviceDetailScreen(
+                        d = device,
+                        onBack = { route = "scan" },
+                        onOverride = { v, m, f -> vm.applyOverride(device.ip, v, m, f) }
+                    )
+                } else scanScreen()
             }
             else -> scanScreen()
         }
@@ -95,8 +123,11 @@ private fun ScanScreen(
     onStart: () -> Unit,
     onStop: () -> Unit,
     onSettings: () -> Unit,
-    onDevice: (ScannedDevice) -> Unit
+    onDevice: (ScannedDevice) -> Unit,
+    onTargetChange: (String) -> Unit,
+    onResetTarget: () -> Unit
 ) {
+    val ctx = LocalContext.current
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -112,6 +143,18 @@ private fun ScanScreen(
                     }
                 },
                 actions = {
+                    if (state.devices.isNotEmpty() && !state.isScanning) {
+                        IconButton(onClick = {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "NetGuard — звіт аудиту")
+                                putExtra(Intent.EXTRA_TEXT, ReportBuilder.build(state))
+                            }
+                            ctx.startActivity(Intent.createChooser(send, "Поділитися звітом"))
+                        }) {
+                            Icon(Icons.Filled.Share, contentDescription = "Поділитися звітом")
+                        }
+                    }
                     IconButton(onClick = onSettings) {
                         Icon(Icons.Filled.Settings, contentDescription = "Налаштування")
                     }
@@ -125,25 +168,99 @@ private fun ScanScreen(
                 .padding(pad)
                 .padding(horizontal = 16.dp)
         ) {
-            NetworkHeader(state)
-            Spacer(Modifier.height(12.dp))
-            ScanControls(state, onStart, onStop)
-            Spacer(Modifier.height(12.dp))
-
-            if (state.devices.isEmpty() && !state.isScanning) {
-                EmptyState(state.message)
-            } else {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                item { NetworkHeader(state) }
+                item { TargetInput(state, onTargetChange, onResetTarget) }
+                item { ScanControls(state, onStart, onStop) }
+                if (state.devices.isNotEmpty() && !state.isScanning) {
+                    item { NetworkSummary(state) }
+                }
+                if (state.devices.isEmpty() && !state.isScanning) {
+                    item { EmptyState(state.message) }
+                } else {
                     items(state.devices, key = { it.ip }) { d ->
                         DeviceCard(d) { onDevice(d) }
                     }
-                    item { Spacer(Modifier.height(24.dp)) }
                 }
+                item { Spacer(Modifier.height(24.dp)) }
             }
         }
+    }
+}
+
+@Composable
+private fun TargetInput(state: ScanUiState, onChange: (String) -> Unit, onReset: () -> Unit) {
+    OutlinedTextField(
+        value = state.targetInput,
+        onValueChange = onChange,
+        enabled = !state.isScanning,
+        label = { Text("Ціль: IP, діапазон або підмережа") },
+        placeholder = { Text("192.168.1.0/24, 10.0.0.5-60, 192.168.0.1") },
+        singleLine = true,
+        isError = state.targetError != null,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+        supportingText = {
+            Text(
+                state.targetError ?: if (state.targetHostCount > 0) "Адрес до перевірки: ${state.targetHostCount}" else
+                    "Порожньо — натисніть ⌖, щоб підставити вашу мережу"
+            )
+        },
+        trailingIcon = {
+            IconButton(onClick = onReset, enabled = !state.isScanning) {
+                Icon(Icons.Filled.MyLocation, contentDescription = "Підставити мою мережу")
+            }
+        },
+        textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
+        modifier = Modifier.fillMaxWidth()
+    )
+}
+
+@Composable
+private fun NetworkSummary(state: ScanUiState) {
+    val score = state.networkScore ?: return
+    val ds = state.devices
+    val color = when {
+        score >= 90 -> riskColor(ua.lars.netguard.data.RiskLevel.LOW)
+        score >= 60 -> riskColor(ua.lars.netguard.data.RiskLevel.MEDIUM)
+        score >= 40 -> riskColor(ua.lars.netguard.data.RiskLevel.HIGH)
+        else -> riskColor(ua.lars.netguard.data.RiskLevel.CRITICAL)
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(64.dp).clip(RoundedCornerShape(16.dp)).bg(color.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(gradeOf(score), color = color, fontWeight = FontWeight.Black, style = MaterialTheme.typography.headlineMedium)
+                    Text("$score/100", color = color, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Оцінка безпеки мережі", fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(4.dp))
+                SummaryLine("Підтверджені CVE", ds.sumOf { it.confirmedCount })
+                SummaryLine("Ймовірні CVE", ds.sumOf { it.likelyCount })
+                SummaryLine("Активно експлуатуються (KEV)", ds.sumOf { it.kevCount })
+                SummaryLine("Проблеми конфігурації", ds.sumOf { it.findings.size })
+                SummaryLine("Відсіяно як неактуальні", ds.sumOf { it.dismissedCves.size })
+            }
+        }
+    }
+}
+
+@Composable
+private fun SummaryLine(label: String, value: Int) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+        Text("$value", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
     }
 }
 
@@ -193,7 +310,7 @@ private fun ScanControls(state: ScanUiState, onStart: () -> Unit, onStop: () -> 
                 Button(onClick = onStart, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Filled.Refresh, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Сканувати мережу")
+                    Text("Сканувати")
                 }
             }
         }
@@ -299,7 +416,10 @@ private fun TrailingStatus(d: ScannedDevice) {
                 strokeWidth = 2.dp
             )
             d.cveError != null -> RiskPill("?", Color(0xFF64748B))
-            d.cves.isNotEmpty() -> RiskPill("${d.cves.size} CVE", riskColor(d.risk))
+            d.confirmedCount > 0 -> RiskPill("${d.confirmedCount} CVE ✓", riskColor(d.risk))
+            d.likelyCount > 0 -> RiskPill("${d.likelyCount} CVE ?", riskColor(d.risk))
+            d.findings.isNotEmpty() -> RiskPill("${d.findings.size} ⚠", riskColor(d.risk))
+            d.cves.isNotEmpty() -> RiskPill("${d.cves.size} перев.", Color(0xFF64748B))
             d.cveKeyword == null -> RiskPill("—", Color(0xFF64748B))
             else -> RiskPill("0", riskColor(d.risk))
         }
@@ -327,10 +447,10 @@ private fun RiskPill(text: String, color: Color) {
 
 @Composable
 private fun EmptyState(message: String?) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                message ?: "Натисніть «Сканувати мережу», щоб почати аудит",
+                message ?: "Перевірте ціль і натисніть «Сканувати»",
                 color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f)
             )
         }
@@ -339,8 +459,23 @@ private fun EmptyState(message: String?) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DeviceDetailScreen(d: ScannedDevice, onBack: () -> Unit) {
+private fun DeviceDetailScreen(
+    d: ScannedDevice,
+    onBack: () -> Unit,
+    onOverride: (vendor: String, model: String, firmware: String) -> Unit
+) {
     val uri = LocalUriHandler.current
+    var showEdit by remember { mutableStateOf(false) }
+    // фільтр списку CVE: null = усі релевантні
+    var filter by rememberSaveable { mutableStateOf<String?>(null) }
+
+    if (showEdit) {
+        OverrideDialog(d, onDismiss = { showEdit = false }) { v, m, f ->
+            showEdit = false
+            onOverride(v, m, f)
+        }
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -350,7 +485,12 @@ private fun DeviceDetailScreen(d: ScannedDevice, onBack: () -> Unit) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
                     }
                 },
-                title = { Text(d.title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                title = { Text(d.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                actions = {
+                    IconButton(onClick = { showEdit = true }) {
+                        Icon(Icons.Filled.Edit, contentDescription = "Уточнити модель і прошивку")
+                    }
+                }
             )
         }
     ) { pad ->
@@ -364,22 +504,48 @@ private fun DeviceDetailScreen(d: ScannedDevice, onBack: () -> Unit) {
             item {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Column(Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(riskLabel(d.risk), color = riskColor(d.risk), fontWeight = FontWeight.Bold)
+                                Text(
+                                    "Оцінка ${d.score}/100 (${gradeOf(d.score)})",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                                )
+                            }
+                            OutlinedButton(onClick = { showEdit = true }) { Text("Уточнити") }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        HorizontalDivider()
+                        Spacer(Modifier.height(8.dp))
                         DetailRow("IP", d.ip)
                         d.hostname?.let { DetailRow("Ім'я хоста", it) }
                         DetailRow("Тип", d.type.uaLabel)
-                        d.vendor?.let { DetailRow("Вендор", it) }
-                        d.model?.let { DetailRow("Модель", it) }
-                        DetailRow("Прошивка", d.firmware ?: "невідомо")
-                        DetailRow("Ризик", riskLabel(d.risk))
+                        DetailRow("Вендор", d.vendor ?: "невідомо")
+                        DetailRow("Модель", d.model ?: "невідомо")
+                        DetailRow("Прошивка", (d.firmware ?: "невідомо") + if (d.manualOverride) " ✎" else "")
+                        if (d.firmware == null || d.model == null) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "Без точної моделі й прошивки звірка CVE неповна. Натисніть «Уточнити» і впишіть дані " +
+                                    "з веб-інтерфейсу чи наклейки — перевірка перерахується під ваш пристрій.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                            )
+                        }
                     }
                 }
             }
-            item {
-                SectionTitle("Відкриті порти (${d.openPorts.size})")
+
+            if (d.findings.isNotEmpty()) {
+                item { SectionTitle("Проблеми конфігурації (${d.findings.size})") }
+                items(d.findings, key = { "f-" + it.id }) { FindingCard(it) }
             }
+
+            item { SectionTitle("Відкриті порти (${d.openPorts.size})") }
             item {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                    Column(Modifier.padding(16.dp)) {
+                    Column(Modifier.padding(16.dp).fillMaxWidth()) {
                         if (d.openPorts.isEmpty()) Text("—")
                         d.openPorts.forEach {
                             Text(
@@ -395,7 +561,7 @@ private fun DeviceDetailScreen(d: ScannedDevice, onBack: () -> Unit) {
                 item { SectionTitle("Ознаки") }
                 item {
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                        Column(Modifier.padding(16.dp)) {
+                        Column(Modifier.padding(16.dp).fillMaxWidth()) {
                             d.evidence.forEach {
                                 Text("• $it", style = MaterialTheme.typography.bodySmall)
                             }
@@ -403,27 +569,66 @@ private fun DeviceDetailScreen(d: ScannedDevice, onBack: () -> Unit) {
                     }
                 }
             }
-            item {
-                SectionTitle("Вразливості")
-            }
+
+            item { SectionTitle("Вразливості (CVE)") }
             when {
-                d.cveLoading -> item { Text("Завантаження CVE…") }
-                d.cveError != null -> item {
-                    Text(d.cveError!!, color = severityColor("HIGH"))
-                }
+                d.cveLoading -> item { Text("Завантаження та звірка CVE…") }
+                d.cveError != null -> item { Text(d.cveError.orEmpty(), color = severityColor("HIGH")) }
                 d.cveKeyword == null -> item {
                     Text(
-                        "Модель/вендор не визначені — автоматичний пошук CVE неможливий. " +
-                            "Перевірте пристрій вручну за відкритими портами.",
+                        "Вендор не визначений — автоматичний пошук CVE неможливий. " +
+                            "Натисніть «Уточнити» і вкажіть вендора, модель і прошивку.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f)
                     )
                 }
-                d.cves.isEmpty() -> item {
-                    Text("Відомих CVE за обраний період не знайдено.")
-                }
-                else -> items(d.cves, key = { it.id }) { cve ->
-                    CveCard(cve) { uri.openUri(cve.url) }
+                else -> {
+                    item {
+                        Row(
+                            Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(selected = filter == null, onClick = { filter = null },
+                                label = { Text("Актуальні ${d.cves.size}") })
+                            FilterChip(selected = filter == "C", onClick = { filter = "C" },
+                                label = { Text("Підтв. ${d.confirmedCount}") })
+                            FilterChip(selected = filter == "L", onClick = { filter = "L" },
+                                label = { Text("Ймовірні ${d.likelyCount}") })
+                            FilterChip(selected = filter == "K", onClick = { filter = "K" },
+                                label = { Text("Перевірити ${d.checkCount}") })
+                            FilterChip(selected = filter == "N", onClick = { filter = "N" },
+                                label = { Text("Відсіяні ${d.dismissedCves.size}") })
+                        }
+                    }
+                    val list = when (filter) {
+                        "C" -> d.cves.filter { it.verdict == CveVerdict.CONFIRMED }
+                        "L" -> d.cves.filter { it.verdict == CveVerdict.LIKELY }
+                        "K" -> d.cves.filter { it.verdict == CveVerdict.CHECK }
+                        "N" -> d.dismissedCves
+                        else -> d.cves
+                    }
+                    if (list.isEmpty()) {
+                        item {
+                            Text(
+                                if (filter == null) "Актуальних для цього пристрою CVE за обраний період не знайдено." +
+                                    (if (d.dismissedCves.isNotEmpty()) " Відсіяно ${d.dismissedCves.size} — дивіться «Відсіяні»." else "")
+                                else "Порожньо.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                    items(list, key = { "c-" + it.id }) { cve ->
+                        CveCard(cve) { uri.openUri(cve.url) }
+                    }
+                    if (d.otherProductsSkipped > 0) {
+                        item {
+                            Text(
+                                "Ще ${d.otherProductsSkipped} CVE стосуються інших продуктів цього вендора — не показано.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f)
+                            )
+                        }
+                    }
                 }
             }
             item { Spacer(Modifier.height(24.dp)) }
@@ -431,20 +636,100 @@ private fun DeviceDetailScreen(d: ScannedDevice, onBack: () -> Unit) {
     }
 }
 
+@Composable
+private fun OverrideDialog(d: ScannedDevice, onDismiss: () -> Unit, onApply: (String, String, String) -> Unit) {
+    var vendor by remember { mutableStateOf(d.vendor.orEmpty()) }
+    var model by remember { mutableStateOf(d.model.orEmpty()) }
+    var fw by remember { mutableStateOf(d.firmware.orEmpty()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Уточнити пристрій") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Впишіть дані з веб-інтерфейсу (Система → Інформація) або з наклейки. " +
+                        "CVE перезвіряться саме під цю модель і версію.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                OutlinedTextField(vendor, { vendor = it }, label = { Text("Вендор (Hikvision, MikroTik…)") }, singleLine = true)
+                OutlinedTextField(model, { model = it }, label = { Text("Модель (DS-2CD2143G0-I, RB4011…)") }, singleLine = true)
+                OutlinedTextField(fw, { fw = it }, label = { Text("Прошивка (V5.5.82, 7.14.3…)") }, singleLine = true)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onApply(vendor, model, fw) }, enabled = vendor.isNotBlank()) { Text("Перевірити") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Скасувати") } }
+    )
+}
+
+@Composable
+private fun FindingCard(f: Finding) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(f.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Spacer(Modifier.width(8.dp))
+                RiskPill(riskLabel(f.severity), riskColor(f.severity))
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(f.detail, style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(6.dp))
+            Text("Що зробити: ${f.fix}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CveCard(cve: Cve, onOpen: () -> Unit) {
+    val verdictColor = when (cve.verdict) {
+        CveVerdict.CONFIRMED -> Color(0xFFEF4444)
+        CveVerdict.LIKELY -> Color(0xFFF97316)
+        CveVerdict.CHECK -> Color(0xFF64748B)
+        CveVerdict.NOT_AFFECTED -> Color(0xFF22C55E)
+    }
     Card(
         onClick = onOpen,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(Modifier.padding(14.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(cve.id, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(cve.id, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
                 RiskPill(
                     cve.cvss?.let { "%.1f".format(it) } ?: cve.severity,
                     severityColor(cve.severity)
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                RiskPill(cve.verdict.uaLabel, verdictColor)
+                if (cve.kev) RiskPill("Експлуатується (KEV)", Color(0xFFDC2626))
+                cve.epss?.let { RiskPill("EPSS %.0f%%".format(it * 100), if (it >= 0.1) Color(0xFFF97316) else Color(0xFF64748B)) }
+                val expColor = when (cve.exposure) {
+                    Exposure.EXPOSED -> Color(0xFFF97316)
+                    Exposure.NOT_EXPOSED, Exposure.LOCAL_ONLY -> Color(0xFF22C55E)
+                    Exposure.UNKNOWN -> Color(0xFF64748B)
+                }
+                RiskPill(cve.exposure.uaLabel, expColor)
+            }
+            Spacer(Modifier.height(6.dp))
+            cve.reasons.forEach {
+                Text("→ $it", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+            }
+            cve.fixedIn?.let {
+                Text(
+                    "Виправлено у версії $it — оновіть прошивку до неї або новішої",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF22C55E),
+                    fontWeight = FontWeight.Medium
                 )
             }
             Spacer(Modifier.height(4.dp))
@@ -452,11 +737,12 @@ private fun CveCard(cve: Cve, onOpen: () -> Unit) {
                 cve.summary,
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 5,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                "Опубліковано: ${cve.published}  •  натисніть, щоб відкрити деталі",
+                "Опубліковано: ${cve.published}  •  натисніть для деталей на NVD",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
             )
@@ -469,7 +755,7 @@ private fun DetailRow(label: String, value: String) {
     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
         Text(
             label,
-            modifier = Modifier.width(120.dp),
+            modifier = Modifier.width(110.dp),
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
             style = MaterialTheme.typography.bodyMedium
         )
@@ -492,6 +778,8 @@ private fun SectionTitle(text: String) {
 private fun SettingsScreen(vm: ScanViewModel, onBack: () -> Unit) {
     var apiKey by remember { mutableStateOf(vm.settings.nvdApiKey) }
     var years by remember { mutableStateOf(vm.settings.years.toString()) }
+    var epss by remember { mutableStateOf(vm.settings.epssEnabled) }
+    var active by remember { mutableStateOf(vm.settings.activeChecks) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -514,6 +802,7 @@ private fun SettingsScreen(vm: ScanViewModel, onBack: () -> Unit) {
             Modifier
                 .fillMaxSize()
                 .padding(pad)
+                .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -541,6 +830,17 @@ private fun SettingsScreen(vm: ScanViewModel, onBack: () -> Unit) {
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
+            SettingSwitch(
+                "Оцінка EPSS (FIRST.org)",
+                "Ймовірність, що вразливість почнуть експлуатувати найближчим часом — допомагає вирішити, що латати першим.",
+                epss
+            ) { epss = it; vm.settings.epssEnabled = it }
+            SettingSwitch(
+                "Поглиблені перевірки",
+                "ONVIF/ISAPI-запит інформації про пристрій і перевірка, чи віддає камера RTSP-потік без пароля. " +
+                    "Лише читання, паролі не підбираються.",
+                active
+            ) { active = it; vm.settings.activeChecks = it }
             Button(
                 onClick = {
                     vm.settings.nvdApiKey = apiKey
@@ -558,5 +858,21 @@ private fun SettingsScreen(vm: ScanViewModel, onBack: () -> Unit) {
                 color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f)
             )
         }
+    }
+}
+
+@Composable
+private fun SettingSwitch(title: String, hint: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontWeight = FontWeight.SemiBold)
+            Text(
+                hint,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f)
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(checked = checked, onCheckedChange = onChange)
     }
 }

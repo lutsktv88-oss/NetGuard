@@ -15,12 +15,13 @@ object PortScanner {
 
     /** Порти, що найкраще характеризують роутери, камери, принтери, NAS. */
     val PORTS: List<Pair<Int, String>> = listOf(
-        21 to "ftp", 22 to "ssh", 23 to "telnet", 53 to "dns",
+        21 to "ftp", 22 to "ssh", 23 to "telnet", 53 to "dns", 2323 to "telnet-alt",
         80 to "http", 81 to "http-alt", 88 to "http-hik",
         139 to "netbios", 443 to "https", 445 to "smb",
         515 to "lpd", 554 to "rtsp", 631 to "ipp",
         1883 to "mqtt", 2000 to "http-alt",
-        3389 to "rdp", 5000 to "upnp-http", 5357 to "wsd",
+        3389 to "rdp", 5000 to "upnp-http", 5357 to "wsd", 5555 to "adb",
+        2020 to "onvif-tapo", 8008 to "http-cast", 8888 to "http-alt",
         7547 to "tr069", 8000 to "http-hik", 8080 to "http-proxy",
         8081 to "http-alt", 8089 to "http-alt", 8291 to "winbox",
         8443 to "https-alt", 8728 to "mikrotik-api", 8729 to "mikrotik-api-ssl",
