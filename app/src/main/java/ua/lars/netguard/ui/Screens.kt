@@ -6,6 +6,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Warning
@@ -78,13 +79,15 @@ import ua.lars.netguard.data.Cve
 import ua.lars.netguard.data.ScanPhase
 import ua.lars.netguard.data.ScanUiState
 import ua.lars.netguard.data.ScannedDevice
+import ua.lars.netguard.vm.InventoryViewModel
 import ua.lars.netguard.vm.ScanViewModel
 
 @Composable
 fun AppRoot() {
     val vm: ScanViewModel = viewModel()
     val state by vm.state.collectAsState()
-    // Маршрут: "scan" | "settings" | "detail:<ip>"
+    val inventoryVm: InventoryViewModel = viewModel()
+    // Маршрут: "scan" | "inventory" | "settings" | "detail:<ip>"
     var route by rememberSaveable { mutableStateOf("scan") }
 
     val scanScreen: @Composable () -> Unit = {
@@ -93,6 +96,7 @@ fun AppRoot() {
             onStart = vm::startScan,
             onStop = vm::stopScan,
             onSettings = { route = "settings" },
+            onInventory = { route = "inventory" },
             onDevice = { route = "detail:${it.ip}" },
             onTargetChange = vm::onTargetChange,
             onResetTarget = { vm.refreshNetwork(resetTarget = true) },
@@ -104,6 +108,7 @@ fun AppRoot() {
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         when {
+            route == "inventory" -> InventoryScreen(inventoryVm) { route = "scan" }
             route == "settings" -> SettingsScreen(vm) { route = "scan" }
             route.startsWith("detail:") -> {
                 val ip = route.removePrefix("detail:")
@@ -131,6 +136,7 @@ private fun ScanScreen(
     onStart: () -> Unit,
     onStop: () -> Unit,
     onSettings: () -> Unit,
+    onInventory: () -> Unit,
     onDevice: (ScannedDevice) -> Unit,
     onTargetChange: (String) -> Unit,
     onResetTarget: () -> Unit,
@@ -193,6 +199,15 @@ private fun ScanScreen(
                 item { NetworkHeader(state) }
                 item { TargetInput(state, onTargetChange, onResetTarget) }
                 item { ScanControls(state, onStart, onStop) }
+                if (!state.isScanning) {
+                    item {
+                        OutlinedButton(onClick = onInventory, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Filled.Devices, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Хто в мережі та хто шукає ТВ")
+                        }
+                    }
+                }
                 if (state.devices.isNotEmpty() && !state.isScanning) {
                     item { NetworkSummary(state) }
                     item {
