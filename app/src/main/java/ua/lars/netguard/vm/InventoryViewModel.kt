@@ -25,10 +25,13 @@ import ua.lars.netguard.data.DeviceGuess
 import ua.lars.netguard.data.DeviceType
 import ua.lars.netguard.data.NetDevice
 import ua.lars.netguard.data.NetFacts
+import ua.lars.netguard.data.OuiDb
 import ua.lars.netguard.data.SeekEvent
 import ua.lars.netguard.data.SeenBy
 import ua.lars.netguard.data.SettingsStore
 import ua.lars.netguard.data.TvSeek
+import ua.lars.netguard.data.VendorGuess
+import ua.lars.netguard.data.VendorHints
 import ua.lars.netguard.scan.LanListener
 import ua.lars.netguard.scan.NetworkEnv
 import ua.lars.netguard.scan.NetworkTools
@@ -43,6 +46,7 @@ data class InventoryState(
     val isScanning: Boolean = false,
     val stopping: Boolean = false,
     val isWatching: Boolean = false,
+    val askModels: Boolean = false,
     val step: String = "",
     val progress: Float = 0f,
     val devices: List<NetDevice> = emptyList(),
@@ -63,6 +67,12 @@ class InventoryViewModel(app: Application) : AndroidViewModel(app) {
     private var listener: LanListener? = null
     private var multicastLock: WifiManager.MulticastLock? = null
     @Volatile private var upnp: Map<String, UpnpInfo> = emptyMap()
+    /** Те, що дізнались активною перевіркою; решту на льоту додає [listener]. */
+    private class Base(val seen: SeenBy, val names: List<String>, val ports: Set<Int>, val mac: String?)
+    private val bases = ConcurrentHashMap<String, Base>()
+    private val oui by lazy {
+        runCatching { OuiDb(getApplication<Application>().assets.open("oui.txt").bufferedReader()) }.getOrNull()
+    }
     private val probing = ConcurrentHashMap.newKeySet<String>()
 
     private companion object {
@@ -83,6 +93,7 @@ class InventoryViewModel(app: Application) : AndroidViewModel(app) {
         val (network, e) = wifi
         useNetwork(e)
         val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        bases.clear()
         _state.update { it.copy(isScanning = true, devices = emptyList(), message = null, finishedAt = null, subnet = e.subnetCidr) }
         scanJob = viewModelScope.launch {
             // Щоб запити йшли саме у Wi-Fi, а не у VPN чи мобільний інтернет
@@ -148,6 +159,7 @@ class InventoryViewModel(app: Application) : AndroidViewModel(app) {
             }
         }.awaitAll()
         put(NetDevice(e.localIp, name = "Цей телефон", type = DeviceType.PHONE,
+            vendor = android.os.Build.MANUFACTURER, vendorSure = true, model = android.os.Build.MODEL,
             seenBy = SeenBy.ANNOUNCED, isSelf = true, known = true))
 
         val n = _state.value.devices.size
@@ -165,13 +177,34 @@ class InventoryViewModel(app: Application) : AndroidViewModel(app) {
             val nb = async { Presence.netbios(ip) }
             val ports = if (seen == SeenBy.SILENT) emptySet()
             else PORTS.map { p -> async { Presence.openPorts(ip, listOf(p), 600) } }.awaitAll().flatten().toSet()
-            val a = listener?.announced?.get(ip)
-            val u = upnp[ip]
             val (nbName, mac) = nb.await()
-            val seeks = seeksOf(ip)
-            val g = DeviceGuess.guess(
+            bases[ip] = Base(seen, listOfNotNull(own.await(), nbName, router.await()), ports, mac)
+            build(ip, e)
+        }
+    }
+
+    /** Складає все відоме про адресу в один висновок. */
+    private fun build(ip: String, e: NetworkEnv): NetDevice {
+        val base = bases[ip] ?: Base(SeenBy.ANNOUNCED, emptyList(), emptySet(), null)
+        val a = listener?.announced?.get(ip)
+        val u = upnp[ip]
+        val ports = base.ports
+        val seeks = seeksOf(ip)
+        val names = (a?.names.orEmpty().toList() + base.names).distinctBy { it.lowercase() }
+        val mac = base.mac ?: a?.mac
+        val v = VendorGuess.guess(
+            VendorHints(
+                names = listOfNotNull(u?.friendlyName, a?.txt?.get("fn")) + names,
+                services = a?.services.orEmpty(),
+                asked = a?.asked.orEmpty(),
+                agents = a?.agents.orEmpty(),
+                macVendor = mac?.let { oui?.vendor(it) },
+                upnpVendor = u?.manufacturer
+            )
+        )
+        val g = DeviceGuess.guess(
                 NetFacts(
-                    names = (a?.names.orEmpty().toList() + listOfNotNull(own.await(), nbName, router.await())).distinctBy { it.lowercase() },
+                    names = names,
                     services = a?.services.orEmpty(),
                     txt = a?.txt.orEmpty(),
                     ports = ports,
@@ -183,8 +216,41 @@ class InventoryViewModel(app: Application) : AndroidViewModel(app) {
                     isGateway = ip == e.gatewayIp
                 )
             )
-            NetDevice(ip, g.name, g.type, g.model, mac, seen, g.reasons, seeks, isGateway = ip == e.gatewayIp)
+        val type = if (v?.phone == true && g.type == DeviceType.UNKNOWN) DeviceType.PHONE else g.type
+        val reasons = listOfNotNull(v?.reason) + g.reasons + listOfNotNull(
+            a?.asked?.takeIf { it.isNotEmpty() }?.let { "Шукав сервіси: ${it.sorted().joinToString(", ")}" },
+            a?.agents?.takeIf { it.isNotEmpty() }?.let { "Підпис: ${it.joinToString(" | ")}" }
+        )
+        return NetDevice(
+            ip = ip, name = g.name, type = type, model = v?.model ?: g.model, mac = mac,
+            vendor = v?.vendor, vendorSure = v?.sure == true, seenBy = base.seen, reasons = reasons,
+            seeks = seeks, isGateway = ip == e.gatewayIp
+        )
+    }
+
+    /** Під час прослуховування з'явилась нова ознака — оновлюємо картку. */
+    private fun onNews(ip: String) {
+        val e = env ?: return
+        if (bases.containsKey(ip) && _state.value.devices.any { it.ip == ip }) put(build(ip, e))
+    }
+
+    /** Події з IPv6-адреси переносимо на IPv4 того самого пристрою; дублі відкидаємо. */
+    private fun onLink(v6: String, v4: String) {
+        _state.update { s ->
+            val own = s.seeks.filter { it.ip == v4 }
+            s.copy(seeks = s.seeks.mapNotNull { ev ->
+                when {
+                    ev.ip != v6 -> ev
+                    own.any { it.seek == ev.seek && it.firstAt - 2000 <= ev.lastAt && ev.firstAt <= it.lastAt + 2000 } -> null
+                    else -> ev.copy(ip = v4)
+                }
+            })
         }
+    }
+
+    fun setAskModels(on: Boolean) {
+        _state.update { it.copy(askModels = on) }
+        if (_state.value.isWatching) listener?.askModels(on)
     }
 
     // ---------------- Хто шукає телевізор ----------------
@@ -203,10 +269,12 @@ class InventoryViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         _state.update { it.copy(isWatching = true, message = null, subnet = e.subnetCidr) }
+        listener?.askModels(_state.value.askModels)
     }
 
     fun stopWatch() {
         _state.update { it.copy(isWatching = false) }
+        listener?.askModels(false)
         releaseIfIdle()
     }
 
@@ -250,7 +318,7 @@ class InventoryViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun mark(known: Boolean, which: (NetDevice) -> Boolean) {
         val all = _state.value.devices
-        val keys = all.filter { !it.isSelf && which(it) }.map { keyOf(it, all) }.toSet()
+        val keys = all.filter { !it.isSelf && which(it) }.flatMap { listOfNotNull(macKey(it), keyOf(it, all)) }.toSet()
         settings.knownDevices = if (known) settings.knownDevices + keys else settings.knownDevices - keys
         _state.update { it.copy(devices = withKnown(it.devices)) }
     }
@@ -258,9 +326,16 @@ class InventoryViewModel(app: Application) : AndroidViewModel(app) {
     private fun keyOf(d: NetDevice, all: List<NetDevice>) =
         DeviceGuess.knownKey(env?.subnetCidr.orEmpty(), d, all)
 
+    private fun macKey(d: NetDevice) = d.mac?.let { "mac|$it" }
+
+    /** MAC надійніший за ім'я та IP; за самим IP пристрій із новим MAC своїм не вважаємо. */
     private fun withKnown(list: List<NetDevice>): List<NetDevice> {
         val saved = settings.knownDevices
-        return list.map { it.copy(known = it.isSelf || keyOf(it, list) in saved) }
+        return list.map { d ->
+            val key = keyOf(d, list)
+            val mac = macKey(d)
+            d.copy(known = d.isSelf || if (mac == null) key in saved else mac in saved || (key in saved && key.startsWith("name|")))
+        }
     }
 
     private fun put(d: NetDevice) {
@@ -286,7 +361,7 @@ class InventoryViewModel(app: Application) : AndroidViewModel(app) {
                 setReferenceCounted(false)
                 runCatching { acquire() }
             }
-            listener = runCatching { LanListener(e.interfaceName, e.localIp, ::onSeek) }.getOrNull()
+            listener = runCatching { LanListener(e.interfaceName, e.localIp, ::onSeek, ::onNews, ::onLink) }.getOrNull()
         }
     }
 

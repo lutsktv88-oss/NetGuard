@@ -38,6 +38,9 @@ data class NetDevice(
     val type: DeviceType = DeviceType.UNKNOWN,
     val model: String? = null,
     val mac: String? = null,
+    val vendor: String? = null,
+    /** false — вендора визначено лише за непрямою ознакою. */
+    val vendorSure: Boolean = false,
     val seenBy: SeenBy,
     val reasons: List<String> = emptyList(),
     val seeks: Set<TvSeek> = emptySet(),
@@ -147,7 +150,7 @@ object DeviceGuess {
     private val generic = setOf("android", "iphone", "ipad", "localhost", "unknown", "phone", "espressif", "wlan0")
 
     /**
-     * Ключ, за яким пам'ятаємо «свій». Android не дає застосункам чужі MAC-адреси, тож беремо ім'я.
+     * Запасний ключ, за яким пам'ятаємо «свій», коли MAC невідомий: ім'я пристрою.
      * Якщо воно типове («iPhone») або не унікальне в мережі — прив'язуємось до IP у цій підмережі.
      */
     fun knownKey(subnet: String, d: NetDevice, all: List<NetDevice>): String {

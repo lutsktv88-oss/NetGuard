@@ -30,6 +30,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -49,6 +50,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import ua.lars.netguard.data.DeviceType
+import ua.lars.netguard.data.Mac
 import ua.lars.netguard.data.NetDevice
 import ua.lars.netguard.data.SeekEvent
 import ua.lars.netguard.vm.InventoryState
@@ -59,6 +61,11 @@ import java.util.Locale
 
 private val Unknown = Color(0xFFF97316)
 private val Known = Color(0xFF22C55E)
+
+private fun vendorLabel(d: NetDevice): String? = d.vendor?.let {
+    val m = d.model?.takeIf { m -> !m.equals(d.name, true) && !m.startsWith(it, true) }
+    listOfNotNull(it, m).joinToString(" ") + if (d.vendorSure) "" else " (ймовірно)"
+}
 
 private fun time(ms: Long): String = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(ms))
 
@@ -137,7 +144,7 @@ fun InventoryScreen(vm: InventoryViewModel, onBack: () -> Unit) {
             }
             s.message?.let { m -> item { Text(m, style = MaterialTheme.typography.bodySmall, color = Unknown) } }
 
-            item { WatchCard(s, vm::startWatch, vm::stopWatch) }
+            item { WatchCard(s, vm::startWatch, vm::stopWatch, vm::setAskModels) }
 
             if (s.devices.isNotEmpty()) {
                 item {
@@ -170,7 +177,7 @@ fun InventoryScreen(vm: InventoryViewModel, onBack: () -> Unit) {
 }
 
 @Composable
-private fun WatchCard(s: InventoryState, onStart: () -> Unit, onStop: () -> Unit) {
+private fun WatchCard(s: InventoryState, onStart: () -> Unit, onStop: () -> Unit, onAskModels: (Boolean) -> Unit) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         modifier = Modifier.fillMaxWidth()
@@ -188,6 +195,18 @@ private fun WatchCard(s: InventoryState, onStart: () -> Unit, onStop: () -> Unit
             Spacer(Modifier.height(8.dp))
             if (s.isWatching) OutlinedButton(onClick = onStop) { Text("Зупинити") }
             else Button(onClick = onStart) { Text("Слухати") }
+            Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Запитувати точну модель", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Відповідає телефонам, що шукають ТВ, і читає модель з їхнього запиту. " +
+                            "На них може з'явитися пристрій «NetGuard». Лише у власній мережі.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                    )
+                }
+                Switch(checked = s.askModels, onCheckedChange = onAskModels)
+            }
             s.seeks.take(30).forEach { SeekRow(it, s.devices.firstOrNull { d -> d.ip == it.ip }) }
         }
     }
@@ -202,7 +221,7 @@ private fun SeekRow(e: SeekEvent, d: NetDevice?) {
             color = if (d?.known == true) Known else Unknown
         )
         Text(
-            "${e.ip} • ${e.seek.uaLabel}" + if (e.count > 1) " • запитів: ${e.count}" else "",
+            listOfNotNull(e.ip, d?.let(::vendorLabel), e.seek.uaLabel).joinToString(" • ") + if (e.count > 1) " • запитів: ${e.count}" else "",
             style = MaterialTheme.typography.bodySmall
         )
     }
@@ -225,7 +244,7 @@ private fun NetDeviceCard(d: NetDevice, onToggleKnown: () -> Unit) {
                 Column(Modifier.weight(1f)) {
                     Text(d.title, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "${d.ip} • ${d.type.uaLabel}",
+                        listOfNotNull(d.ip, vendorLabel(d), d.type.uaLabel).joinToString(" • "),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
                     )
@@ -249,7 +268,7 @@ private fun NetDeviceCard(d: NetDevice, onToggleKnown: () -> Unit) {
                 Spacer(Modifier.height(8.dp))
                 (listOfNotNull(
                     d.model?.let { "Модель: $it" },
-                    d.mac?.let { "MAC: $it" },
+                    d.mac?.let { "MAC: $it" + if (Mac.isRandom(it)) " (випадковий, вендора за ним не видно)" else "" },
                     if (d.isSelf) null else "Як знайдено: ${d.seenBy.uaLabel}"
                 ) + d.reasons).forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
@@ -265,6 +284,7 @@ private fun inventoryReport(s: InventoryState): String = buildString {
     s.devices.forEach { d ->
         append(if (d.known) "[свій] " else "[?] ")
         append("${d.ip} — ${d.title} (${d.type.uaLabel})")
+        vendorLabel(d)?.let { append(", $it") }
         d.mac?.let { append(", MAC $it") }
         if (d.seeks.isNotEmpty()) append(", шукав: ${d.seeks.joinToString(", ") { it.uaLabel }}")
         appendLine()
