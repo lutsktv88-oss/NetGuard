@@ -48,7 +48,13 @@ data class NetDevice(
     val isSelf: Boolean = false,
     val known: Boolean = false
 ) {
-    val title: String get() = name ?: model ?: type.uaLabel
+    /** Типове ім'я («Android») нічого не каже, тож показуємо модель, якщо її знаємо. */
+    val title: String
+        get() {
+            val exact = model?.let { m -> if (vendor == null || m.startsWith(vendor, true)) m else "$vendor $m" }
+            return if (name != null && DeviceGuess.isGeneric(name) && exact != null) exact
+            else name ?: exact ?: vendor ?: type.uaLabel
+        }
 }
 
 /** Подія «хтось шукає телевізор». */
@@ -95,6 +101,7 @@ object DeviceGuess {
         val upnp = f.upnpType?.lowercase().orEmpty()
         return when {
             f.isGateway -> done(DeviceType.ROUTER, "Це шлюз мережі")
+            f.names.any(::isRouterName) -> done(DeviceType.ROUTER, "Ім'я роутера або точки доступу")
             appleModel?.startsWith("iPhone", true) == true || appleModel?.startsWith("iPad", true) == true ->
                 done(DeviceType.PHONE, "Модель Apple: $appleModel")
             appleModel?.startsWith("Mac", true) == true || appleModel?.startsWith("iMac", true) == true ->
@@ -147,7 +154,17 @@ object DeviceGuess {
         }
     }
 
-    private val generic = setOf("android", "iphone", "ipad", "localhost", "unknown", "phone", "espressif", "wlan0")
+    private val generic = Regex(
+        "(android|iphone|ipad|localhost|unknown|phone|espressif|wlan0|openwrt|unifi)([-_ ]?\\d{1,3})?", RegexOption.IGNORE_CASE
+    )
+    private val routerName = Regex(
+        "openwrt|unifi|ubiquiti|ubnt|keenetic|mikrotik|(^|[-_ ])(udm|ucg|uxg)([-_ ]|$)", RegexOption.IGNORE_CASE
+    )
+
+    /** Однакові заводські імена; роутер сам дописує до них номер: «Android-3». */
+    fun isGeneric(name: String): Boolean = generic.matches(name.trim())
+
+    fun isRouterName(name: String): Boolean = routerName.containsMatchIn(name)
 
     /**
      * Запасний ключ, за яким пам'ятаємо «свій», коли MAC невідомий: ім'я пристрою.
@@ -155,7 +172,7 @@ object DeviceGuess {
      */
     fun knownKey(subnet: String, d: NetDevice, all: List<NetDevice>): String {
         val n = d.name?.trim()?.lowercase()
-        val usable = n != null && n !in generic && all.count { it.name?.trim()?.lowercase() == n } == 1
+        val usable = n != null && !isGeneric(n) && all.count { it.name?.trim()?.lowercase() == n } == 1
         return if (usable) "name|$n|${d.type}" else "ip|$subnet|${d.ip}|${d.type}"
     }
 }

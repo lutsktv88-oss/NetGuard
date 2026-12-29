@@ -186,7 +186,10 @@ class InventoryViewModel(app: Application) : AndroidViewModel(app) {
     /** Складає все відоме про адресу в один висновок. */
     private fun build(ip: String, e: NetworkEnv): NetDevice {
         val base = bases[ip] ?: Base(SeenBy.ANNOUNCED, emptyList(), emptySet(), null)
-        val a = listener?.announced?.get(ip)
+        val heard = listener?.announced?.get(ip)
+        // Роутер пересилає mDNS між підмережами: запити й сервіси з його адреси належать іншим пристроям
+        val relay = isRelay(ip)
+        val a = if (relay) heard?.copy(services = emptySet(), txt = emptyMap(), asked = emptySet(), agents = emptySet()) else heard
         val u = upnp[ip]
         val ports = base.ports
         val seeks = seeksOf(ip)
@@ -199,7 +202,8 @@ class InventoryViewModel(app: Application) : AndroidViewModel(app) {
                 asked = a?.asked.orEmpty(),
                 agents = a?.agents.orEmpty(),
                 macVendor = mac?.let { oui?.vendor(it) },
-                upnpVendor = u?.manufacturer
+                upnpVendor = u?.manufacturer,
+                iosPort = 62078 in ports
             )
         )
         val g = DeviceGuess.guess(
@@ -290,7 +294,7 @@ class InventoryViewModel(app: Application) : AndroidViewModel(app) {
             }
             s.copy(
                 seeks = events.take(MAX_EVENTS),
-                devices = s.devices.map { if (it.ip == ip) it.copy(seeks = it.seeks + seek) else it }
+                devices = s.devices.map { if (it.ip == ip && !isRelay(ip)) it.copy(seeks = it.seeks + seek) else it }
             )
         }
         // Нового пристрою ще немає в списку — одразу дізнаємось, хто це
@@ -307,8 +311,12 @@ class InventoryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun isRelay(ip: String): Boolean =
+        ip == env?.gatewayIp || bases[ip]?.names.orEmpty().any(DeviceGuess::isRouterName) ||
+            listener?.announced?.get(ip)?.names.orEmpty().any(DeviceGuess::isRouterName)
+
     private fun seeksOf(ip: String): Set<TvSeek> =
-        _state.value.seeks.filter { it.ip == ip }.map { it.seek }.toSet()
+        if (isRelay(ip)) emptySet() else _state.value.seeks.filter { it.ip == ip }.map { it.seek }.toSet()
 
     // ---------------- Свої / чужі ----------------
 
@@ -340,7 +348,7 @@ class InventoryViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun put(d: NetDevice) {
         _state.update { s ->
-            val list = s.devices.filter { it.ip != d.ip } + d.copy(seeks = d.seeks + s.seeks.filter { it.ip == d.ip }.map { it.seek })
+            val list = s.devices.filter { it.ip != d.ip } + d.copy(seeks = d.seeks + seeksOf(d.ip))
             s.copy(devices = withKnown(list).sortedBy { NetworkTools.ipToLong(it.ip) })
         }
     }

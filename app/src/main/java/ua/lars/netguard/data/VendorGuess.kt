@@ -36,7 +36,9 @@ data class VendorHints(
     /** Рядки User-Agent. */
     val agents: Set<String> = emptySet(),
     val macVendor: String? = null,
-    val upnpVendor: String? = null
+    val upnpVendor: String? = null,
+    /** Відкритий службовий порт iOS (62078). */
+    val iosPort: Boolean = false
 )
 
 object VendorGuess {
@@ -71,6 +73,10 @@ object VendorGuess {
     )
 
     private val nameRules: List<Pair<Regex, String>> = listOf(
+        ci("unifi|ubiquiti|ubnt|(^|[-_ ])(udm|usw|uap|ucg|uxg)([-_ ]|$)") to "Ubiquiti",
+        ci("openwrt") to "OpenWrt",
+        ci("keenetic") to "Keenetic",
+        ci("mikrotik|routeros") to "MikroTik",
         ci("galaxy|samsung|\\bsm-[a-z]\\d{3}") to "Samsung",
         // так Samsung за замовчуванням підписує телефони: «A52-користувача-Олена», «Olena-s-S21-FE»
         ci("(^|[-_ ])(a[0-7]\\d[es]?|s2\\d|s1\\d|m[1-5]\\d|z-?(flip|fold)\\d?|note(8|9|10|20))([-_ ]|$)") to "Samsung",
@@ -97,7 +103,7 @@ object VendorGuess {
         ci("oplus|heytap|oneplus") to "OPPO / OnePlus"
     )
 
-    private val laptops = ci("macbook|imac|laptop|desktop|book")
+    private val notPhones = ci("macbook|imac|laptop|desktop|book|unifi|ubiquiti|ubnt|udm|usw|uap|ucg|uxg|openwrt|keenetic|mikrotik|routeros")
 
     /** Дістає модель із User-Agent: «… (Linux; U; Android 14; uk_UA; SM-A525F Build/…)». */
     fun modelFromAgent(ua: String): String? {
@@ -121,8 +127,9 @@ object VendorGuess {
             if (ua.contains("iPhone") || ua.contains("CFNetwork"))
                 return Result("Apple", null, true, "Підпис Apple у запиті", ua.contains("iPhone"))
         }
+        if (h.iosPort) return Result("Apple", null, true, "Відкритий службовий порт iPhone / iPad", true)
         for (n in h.names) nameRules.firstOrNull { it.first.containsMatchIn(n) }?.let {
-            return Result(it.second, null, false, "Ім'я пристрою: $n", !laptops.containsMatchIn(n))
+            return Result(it.second, null, false, "Ім'я пристрою: $n", !notPhones.containsMatchIn(n))
         }
         h.macVendor?.let { return Result(it, null, true, "Виробник мережевої карти за MAC", false) }
         h.upnpVendor?.let { return Result(it, null, true, "Назвав себе через UPnP", false) }

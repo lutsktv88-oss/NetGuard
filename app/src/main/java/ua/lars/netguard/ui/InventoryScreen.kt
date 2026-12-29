@@ -63,7 +63,7 @@ private val Unknown = Color(0xFFF97316)
 private val Known = Color(0xFF22C55E)
 
 private fun vendorLabel(d: NetDevice): String? = d.vendor?.let {
-    val m = d.model?.takeIf { m -> !m.equals(d.name, true) && !m.startsWith(it, true) }
+    val m = d.model?.takeIf { m -> !m.startsWith(it, true) && !d.title.contains(m, true) }
     listOfNotNull(it, m).joinToString(" ") + if (d.vendorSure) "" else " (ймовірно)"
 }
 
@@ -216,9 +216,12 @@ private fun WatchCard(s: InventoryState, onStart: () -> Unit, onStop: () -> Unit
 private fun SeekRow(e: SeekEvent, d: NetDevice?) {
     Column(Modifier.padding(top = 10.dp)) {
         Text(
-            "${time(e.lastAt)}  ${d?.title ?: "Пристрій"}",
+            "${time(e.lastAt)}  " + when {
+                d?.type == DeviceType.ROUTER -> "Пристрій з іншої підмережі (через ${d.title})"
+                else -> d?.title ?: "Пристрій"
+            },
             fontWeight = FontWeight.SemiBold,
-            color = if (d?.known == true) Known else Unknown
+            color = if (d?.known == true && d.type != DeviceType.ROUTER) Known else Unknown
         )
         Text(
             listOfNotNull(e.ip, d?.let(::vendorLabel), e.seek.uaLabel).joinToString(" • ") + if (e.count > 1) " • запитів: ${e.count}" else "",
