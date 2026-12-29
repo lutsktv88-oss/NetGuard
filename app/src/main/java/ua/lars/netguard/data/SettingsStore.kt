@@ -47,7 +47,13 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_CRED_AUTO, false)
         set(value) = prefs.edit().putBoolean(KEY_CRED_AUTO, value).apply()
 
+    /** Пристрої, які користувач позначив як свої (ключі з DeviceGuess.knownKey). */
+    var knownDevices: Set<String>
+        get() = prefs.getStringSet(KEY_KNOWN, emptySet()).orEmpty().toSet()
+        set(value) = prefs.edit().putStringSet(KEY_KNOWN, value).apply()
+
     companion object {
+        private const val KEY_KNOWN = "known_devices"
         private const val KEY_CRED_ACK = "cred_ack"
         private const val KEY_CRED_AUTO = "cred_auto"
         private const val KEY_EPSS = "epss"

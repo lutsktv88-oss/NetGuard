@@ -3,6 +3,8 @@ package ua.lars.netguard.scan
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
 import java.net.Inet4Address
 
 data class NetworkEnv(
@@ -24,8 +26,32 @@ object NetworkTools {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return null
         val active = cm.activeNetwork ?: return null
-        val lp: LinkProperties = cm.getLinkProperties(active) ?: return null
+        return envOf(cm.getLinkProperties(active) ?: return null)
+    }
 
+    /** Найширша підмережа, яку перевіряємо повністю в режимі «Хто в мережі» (1022 адреси). */
+    const val WIDEST_LAN = 22
+
+    /** Саме Wi-Fi (або Ethernet), навіть якщо основним з'єднанням зараз є VPN чи мобільний інтернет. */
+    @Suppress("DEPRECATION")
+    fun wifiNetwork(context: Context): Pair<Network, NetworkEnv>? {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return null
+        return cm.allNetworks.firstNotNullOfOrNull { n ->
+            val caps = cm.getNetworkCapabilities(n) ?: return@firstNotNullOfOrNull null
+            val local = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            if (!local || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@firstNotNullOfOrNull null
+            cm.getLinkProperties(n)?.let(::envOf)?.let { n to it }
+        }
+    }
+
+    fun lanHosts(e: NetworkEnv): List<String> {
+        val prefix = e.prefixLength.coerceAtLeast(WIDEST_LAN)
+        return TargetParser.parse("${networkAddress(e.localIp, prefix)}/$prefix").hosts
+    }
+
+    private fun envOf(lp: LinkProperties): NetworkEnv? {
         val link = lp.linkAddresses.firstOrNull { it.address is Inet4Address && !it.address.isLoopbackAddress }
             ?: return null
         val localIp = link.address.hostAddress ?: return null
@@ -49,7 +75,7 @@ object NetworkTools {
         )
     }
 
-    private fun ipToLong(ip: String): Long {
+    fun ipToLong(ip: String): Long {
         val p = ip.split(".")
         return (p[0].toLong() shl 24) or (p[1].toLong() shl 16) or (p[2].toLong() shl 8) or p[3].toLong()
     }

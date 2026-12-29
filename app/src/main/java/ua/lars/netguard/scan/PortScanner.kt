@@ -51,14 +51,15 @@ object PortScanner {
         }.awaitAll().filterNotNull().sortedBy { it.port }
     }
 
-    /** Швидка перевірка, чи хост узагалі відповідає хоч на один сервіс. */
+    /** Швидка перевірка, чи хост відповідає на ping або хоч на один сервіс. */
     suspend fun isAlive(ip: String, timeoutMs: Int, limiter: Semaphore): Boolean =
         coroutineScope {
+            val ping = async(Dispatchers.IO) { limiter.withPermit { Presence.ping(ip, timeoutMs) } }
             LIVENESS.map { port ->
                 async(Dispatchers.IO) {
                     limiter.withPermit { isOpen(ip, port, timeoutMs) }
                 }
-            }.awaitAll().any { it }
+            }.awaitAll().any { it } || ping.await()
         }
 
     private suspend fun isOpen(ip: String, port: Int, timeoutMs: Int): Boolean =
